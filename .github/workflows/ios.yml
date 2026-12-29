@@ -1,0 +1,16 @@
+﻿name: Manual iOS build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: xcodebuild -version && xcodebuild -showsdks && swift --version
+      - name: Test core
+        run: swift test
+      - name: Build unsigned application
+        run: xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
