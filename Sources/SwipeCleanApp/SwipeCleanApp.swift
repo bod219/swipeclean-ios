@@ -29,7 +29,10 @@ import SwipeCleanCore
     private var persistenceBlocked = false
     init() {
         if FileManager.default.fileExists(atPath: stateURL.path) {
-            do { state = try ReviewPersistence.load(from: stateURL); stateLoaded = true }
+            do {
+                state = try ReviewPersistence.load(from: stateURL); stateLoaded = true
+                if state.deletionJournal != nil { message = "A previous deletion has an uncertain result. Review is paused; inspect Photos and restore the saved state with assistance. No deletion will be retried automatically." }
+            }
             catch { persistenceBlocked = true; message = "Saved review state could not be read. No media has been deleted. Restore the state file before continuing." }
         }
         Task { await authorizeAndLoad() }
@@ -110,10 +113,7 @@ struct ReviewView: View {
                         .rotationEffect(.degrees(abs(offset.width) > abs(offset.height) ? Double(offset.width / 25) : 0))
                         .gesture(DragGesture().onChanged { value in if zoom <= 1 { offset = value.translation } }.onEnded { value in
                             guard zoom <= 1 else { offset = .zero; return }
-                            let x = value.translation.width, y = value.translation.height
-                            let px = value.predictedEndTranslation.width, py = value.predictedEndTranslation.height
-                            let horizontal = abs(x) > abs(y)
-                            let decision: Decision? = horizontal && (abs(x) > geo.size.width * 0.27 || abs(px) > geo.size.width * 0.5) ? (x < 0 ? .delete : .keep) : (!horizontal && y < 0 && (abs(y) > geo.size.height * 0.18 || py < -geo.size.height * 0.35) ? .skip : nil)
+                            let decision = GestureDecision.classify(x: Double(value.translation.width), y: Double(value.translation.height), predictedX: Double(value.predictedEndTranslation.width), predictedY: Double(value.predictedEndTranslation.height), width: Double(geo.size.width), height: Double(geo.size.height), zoomed: zoom > 1)
                             if let decision { model.decide(decision, expectedID: id); zoom = 1 }
                             withAnimation(reduceMotion ? nil : .spring()) { offset = .zero }
                         })
@@ -168,5 +168,44 @@ struct Thumbnail: View {
                     Task { @MainActor in image = result }
                 }
             }
+    }
+}
+
+/// The PhotoKit boundary is deliberately not wired to the UI until the native safety
+/// tests and disposable-device checks in ENGINEERING_STATE.md have passed.
+@MainActor final class PhotoDeletionClient {
+    enum Failure: Error { case changedSelection, unavailable, persistence }
+    struct Resolved {
+        let preflight: DeletionPreflight
+        let assets: [PHAsset]
+    }
+    func resolve(selection: Set<String>) throws -> Resolved {
+        guard !selection.isEmpty else { throw Failure.unavailable }
+        let options = PHFetchOptions(); options.includeHiddenAssets = false
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: Array(selection), options: options)
+        var assets: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in assets.append(asset) }
+        let resolved = Set(assets.map(\.localIdentifier))
+        let deletable = Set(assets.filter { !$0.isHidden && $0.canPerform(.delete) }.map(\.localIdentifier))
+        let favorites = Set(assets.filter(\.isFavorite).map(\.localIdentifier))
+        guard let preflight = DeletionPreflight(selection: selection, resolved: resolved, deletable: deletable, favorites: favorites) else { throw Failure.unavailable }
+        return Resolved(preflight: preflight, assets: assets)
+    }
+    /// `persistJournal` must atomically save the frozen journal before this call reaches Photos.
+    /// A process interruption leaves that journal as an uncertain transaction; never retry automatically.
+    func submit(confirmed: DeletionPreflight, approvedFavorites: Set<String>, state: inout ReviewState,
+                persistJournal: (ReviewState) throws -> Void,
+                completion: @escaping (Bool, Error?) -> Void) throws {
+        let fresh = try resolve(selection: confirmed.identifiers)
+        guard fresh.preflight == confirmed, approvedFavorites == confirmed.favorites,
+              state.beginDeletion(fresh.preflight, approvedFavorites: approvedFavorites) else { throw Failure.changedSelection }
+        do { try persistJournal(state) }
+        catch { throw Failure.persistence } // The write outcome may be uncertain; remain locked.
+        let frozenAssets = fresh.assets
+        PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(frozenAssets as NSArray)
+        } completionHandler: { success, error in
+            completion(success, error)
+        }
     }
 }

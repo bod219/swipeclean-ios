@@ -1,7 +1,7 @@
 ﻿# Engineering state — EGAE run 002
 
 - Starting commit: `626d81454ffe226706da1daf9d3202b2931deed7`.
-- Status: incomplete development foundation; no deletion request is implemented or enabled. Do not use for destructive review.
+- Status: incomplete development foundation; deletion is not enabled. Do not use for destructive review.
 - Architecture decision: persistent identifier-only state with UTC month buckets and atomic JSON was chosen over a database for a minimal inspectable foundation. Its whole-state writes and main-thread PhotoKit enumeration are not suitable for the specified large-library performance target; move persistence/enumeration off the main thread and consider transactional indexed storage before release.
 - Safety: stale decisions are rejected by expected identifier, states are checked for overlap on load/save, and invalid state blocks review. These are source-level design claims, not device-verified guarantees.
 - Self-review, not independent review: no compiler, Swift test runner, simulator, or iPhone was available in this Windows environment. Review is preliminary; no acceptance gate depending on execution is closed.
@@ -9,3 +9,12 @@
 - Privacy: `gh repo view` failed due to blocked network, so repository privacy was not verified. Do not push until privacy is verified and authorization permits it.
 - Gates: A partially evidenced; B partial; C–K not met; L is this provisional record and handoff, not a completion claim.
 - Next: use a Mac/Xcode or authorized manual macOS CI to compile and run tests, repair compiler errors, implement missing safety workflow and regression tests with fake PhotoKit clients, then test only disposable samples on the intended device. Check Actions billing before any dispatch.
+
+## Continuation from 18b3433
+
+- Added a PhotoKit client that resolves an exact nonempty pending selection, rejects missing, hidden or non-deletable assets, checks the current favorites set, persists a frozen journal before calling PhotoKit, and re-resolves immediately before submission. It is **not wired to the UI**: the deletion button remains disabled. The completion, explicit confirmation/favorite-warning interface, and uncertain-transaction reconciliation still require implementation and verification before it can be enabled. An uncertain journal blocks review and is never automatically retried. The persistence failure path also remains locked because the write result may be uncertain.
+- Added state-level transaction guards and test cases for selection mismatch, favorites, cancellation, duplicate requests and persistence; added a pure gesture threshold classifier with tests. These test sources have not been executed.
+- The manually dispatched workflow now includes unsigned IPA packaging. Neither its build nor its artifact has been run or inspected. Verify privacy and available free minutes before dispatch.
+- Self-review found that clearing an in-memory journal when an atomic save throws could permit a retry even if the write succeeded before reporting an error. Corrected by leaving the journal locked. One targeted correction cycle; rechecked the source and Git whitespace, but native regression tests remain blocked.
+- Still missing: connected deletion UI and completion handling, safety tests with a fake client, recovery flow, gesture animation/direction lock, video/Live Photo, library reconciliation, large-library performance, animations and device verification. Do not enable the client for real media until these gates pass.
+- GitHub visibility lookup again failed due to network restrictions. No remote build or push was attempted. Swift and Xcode remain unavailable; no native compilation, automated tests, IPA or device evidence exists. No usage telemetry is available to this session.

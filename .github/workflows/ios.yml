@@ -13,4 +13,16 @@ jobs:
       - name: Test core
         run: swift test
       - name: Build unsigned application
-        run: xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/SwipeCleanBuild" CODE_SIGNING_ALLOWED=NO build
+      - name: Prepare unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$RUNNER_TEMP/SwipeCleanBuild/Build/Products/Release-iphoneos/SwipeClean.app" "$RUNNER_TEMP/package/Payload/SwipeClean.app"
+          cd "$RUNNER_TEMP/package"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/SwipeClean-unsigned.ipa"
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwipeClean-unsigned
+          path: ${{ runner.temp }}/SwipeClean-unsigned.ipa
+          if-no-files-found: error

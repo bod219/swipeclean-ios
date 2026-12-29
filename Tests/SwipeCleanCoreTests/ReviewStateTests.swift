@@ -41,3 +41,58 @@ final class ReviewStateTests: XCTestCase {
         s.appendNewAtBoundary([MediaDescriptor(id: "a", creationDate: nil), MediaDescriptor(id: "b", creationDate: nil)]); XCTAssertEqual(s.queue, ["b"])
     }
 }
+
+extension ReviewStateTests {
+    func testDeletionRequiresExactResolvedSelectionAndFavoriteApproval() {
+        var state = ReviewState(); state.queue = ["a", "b", "c"]
+        XCTAssertTrue(state.commit(.delete, expectedID: "a"))
+        XCTAssertTrue(state.commit(.delete, expectedID: "b"))
+        XCTAssertTrue(state.commit(.keep, expectedID: "c"))
+        XCTAssertNil(DeletionPreflight(selection: state.pending, resolved: ["a"], deletable: ["a"], favorites: []))
+        XCTAssertNil(DeletionPreflight(selection: state.pending, resolved: ["a", "b", "c"], deletable: ["a", "b", "c"], favorites: []))
+        XCTAssertNil(DeletionPreflight(selection: state.pending, resolved: state.pending, deletable: ["a"], favorites: []))
+        let preflight = DeletionPreflight(selection: state.pending, resolved: state.pending, deletable: state.pending, favorites: ["a"])!
+        XCTAssertFalse(state.beginDeletion(preflight, approvedFavorites: []))
+        XCTAssertTrue(state.beginDeletion(preflight, approvedFavorites: ["a"]))
+        XCTAssertFalse(state.beginDeletion(preflight, approvedFavorites: ["a"]))
+        state.removeFromPending("a"); XCTAssertEqual(state.pending, ["a", "b"])
+        XCTAssertFalse(state.undoLast())
+        XCTAssertTrue(state.finishDeletion(success: false)); XCTAssertEqual(state.pending, ["a", "b"])
+        XCTAssertTrue(state.beginDeletion(preflight, approvedFavorites: ["a"]))
+        XCTAssertTrue(state.finishDeletion(success: true)); XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertEqual(state.kept, ["c"]); XCTAssertTrue(state.isValid)
+    }
+    func testDeletionJournalSurvivesRelaunchAndPreventsRepeat() throws {
+        var state = ReviewState(); state.queue = ["a"]; _ = state.commit(.delete, expectedID: "a")
+        let preflight = DeletionPreflight(selection: ["a"], resolved: ["a"], deletable: ["a"], favorites: [])!
+        XCTAssertTrue(state.beginDeletion(preflight, approvedFavorites: []))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ReviewPersistence.save(state, to: url)
+        var restored = try ReviewPersistence.load(from: url)
+        XCTAssertEqual(restored.deletionJournal?.identifiers, ["a"])
+        XCTAssertFalse(restored.beginDeletion(preflight, approvedFavorites: []))
+        XCTAssertEqual(restored.pending, ["a"])
+    }
+    func testEmptyDeletionAndGestureThresholds() {
+        XCTAssertNil(DeletionPreflight(selection: [], resolved: [], deletable: [], favorites: []))
+        XCTAssertEqual(GestureDecision.classify(x: -120, y: 1, predictedX: -130, predictedY: 0, width: 400, height: 700, zoomed: false), .delete)
+        XCTAssertEqual(GestureDecision.classify(x: 120, y: 1, predictedX: 130, predictedY: 0, width: 400, height: 700, zoomed: false), .keep)
+        XCTAssertEqual(GestureDecision.classify(x: 1, y: -130, predictedX: 0, predictedY: -140, width: 400, height: 700, zoomed: false), .skip)
+        XCTAssertNil(GestureDecision.classify(x: 5, y: 2, predictedX: 300, predictedY: 0, width: 400, height: 700, zoomed: false))
+        XCTAssertNil(GestureDecision.classify(x: -120, y: 0, predictedX: -130, predictedY: 0, width: 400, height: 700, zoomed: true))
+    }
+}
+
+extension ReviewStateTests {
+    func testExistingStateWithoutJournalStillDecodes() throws {
+        let original = ReviewState()
+        let data = try JSONEncoder().encode(original)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "deletionJournal")
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        let restored = try JSONDecoder().decode(ReviewState.self, from: legacy)
+        XCTAssertTrue(restored.isValid)
+        XCTAssertNil(restored.deletionJournal)
+    }
+}
